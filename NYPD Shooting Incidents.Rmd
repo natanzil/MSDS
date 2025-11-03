@@ -1,0 +1,133 @@
+---
+title: "NYPD Shooting Incidents"
+author: "Natan"
+date: "2025-11-02"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, dev = "png", fig.ext = "png", dpi = 96)
+
+# Required packages (install once if missing):
+# install.packages(c('tidyverse','lubridate','janitor','broom','scales','hms','pROC','viridis'))
+
+library(tidyverse)
+library(lubridate)
+library(janitor)
+library(broom)
+library(scales)
+library(hms)
+library(pROC)
+```
+
+## 1. Project goal and reproducibility
+
+I will import and tidy the NYPD shooting incidents CSV, create a few simple plots using base R graphics (to avoid ggplot issues), and write a short descriptive analysis.
+
+## 2. Load data and initial inspection
+
+```{r load-data}
+data_path <- "c:/Users/User/Downloads/NYPD_Shooting_Incident_Data__Historic_.csv"
+raw <- readr::read_csv(data_path, na = c("", "NA", "NULL", "(null)"), guess_max = 5000)
+
+# Clean column names
+if(ncol(raw) == 0) stop("CSV looks empty or unreadable at the path: ", data_path)
+df <- raw %>% janitor::clean_names()
+
+# Quick look
+print(names(df))
+print(head(df, 3))
+```
+
+## 3. Tidy & Transform
+
+```{r tidy-transform}
+if(!"occur_date" %in% names(df)) stop("Expected column 'OCCUR_DATE' / 'occur_date' not found in the CSV")
+
+df <- df %>% 
+  mutate(
+    occur_date = mdy(occur_date),
+    occur_time_parsed = parse_date_time(occur_time, orders = "HMS"),
+    hour = hour(occur_time_parsed),
+    year = year(occur_date),
+    month = floor_date(occur_date, unit = "month"),
+    weekday = wday(occur_date, label = TRUE, abbr = TRUE),
+    weekend = weekday %in% c("Sat", "Sun")
+  ) %>%
+  mutate(across(where(is.character), ~na_if(., "(null)"))) %>%
+  mutate(across(where(is.character), ~na_if(., "UNKNOWN")))
+
+missing_coords <- sum(is.na(df$latitude) | is.na(df$longitude))
+cat("Missing coordinates:", missing_coords, "rows\n")
+
+summary_df <- df %>% summarize(total = n(), years = n_distinct(year), earliest = min(occur_date, na.rm = TRUE), latest = max(occur_date, na.rm = TRUE))
+print(summary_df)
+```
+
+## 4. Visualizations (base R)
+
+```{r viz-year-boro, fig.width=7, fig.height=4}
+# Yearly counts (barplot)
+yearly <- df %>% filter(!is.na(year)) %>% count(year)
+if(nrow(yearly) > 0){
+  years <- as.character(yearly$year)
+  counts <- yearly$n
+  barplot(counts, names.arg = years, las = 2, col = "#2c7fb8", main = "NYPD Shooting Incidents per Year", ylab = "Count")
+} else {
+  plot.new(); text(0.5,0.5, "No yearly data")
+}
+```
+
+```{r viz-boro, fig.width=7, fig.height=4}
+# Borough counts (horizontal barplot)
+if("boro" %in% names(df)){
+  boro_counts <- df %>% filter(!is.na(boro)) %>% count(boro) %>% arrange(n)
+  barplot(boro_counts$n, names.arg = boro_counts$boro, horiz = TRUE, col = "#7fc97f", las = 1, main = "Incidents by Borough", xlab = "Count")
+} else {
+  plot.new(); text(0.5,0.5, "No borough column")
+}
+```
+
+```{r viz-heatmap, fig.width=7, fig.height=4}
+# Hour x Weekday heatmap using base image()
+hour_week <- df %>% filter(!is.na(hour) & !is.na(weekday)) %>% count(weekday, hour)
+if(nrow(hour_week) > 0){
+  hours <- 0:23
+  wk <- levels(hour_week$weekday)
+  mat <- matrix(0, nrow = length(wk), ncol = length(hours), dimnames = list(wk, as.character(hours)))
+  for(i in seq_len(nrow(hour_week))){
+    r <- as.character(hour_week$weekday[i])
+    c <- as.character(hour_week$hour[i])
+    mat[r, c] <- hour_week$n[i]
+  }
+  image(1:ncol(mat), 1:nrow(mat), t(mat[nrow(mat):1,]), axes = FALSE, col = heat.colors(100), main = "Incidents: Hour vs Weekday")
+  axis(1, at = seq_along(hours), labels = hours)
+  axis(2, at = 1:length(wk), labels = rev(wk))
+} else {
+  plot.new(); text(0.5,0.5, "No hour/weekday data")
+}
+```
+
+## 5. Analysis (descriptive)
+
+```{r descriptive}
+if("location_desc" %in% names(df)){
+  print(df %>% count(location_desc) %>% arrange(desc(n)) %>% slice_head(n=10))
+} else {
+  cat("No location description column found to summarize.\n")
+}
+
+if("vic_sex" %in% names(df) | "vic_race" %in% names(df)){
+  print(df %>% summarize(vic_sex_obs = sum(!is.na(vic_sex)), vic_race_obs = sum(!is.na(vic_race))))
+}
+```
+
+```{r monthly-plot, fig.width=7, fig.height=3.5}
+monthly <- df %>% filter(!is.na(month)) %>% count(month)
+if(nrow(monthly) > 0){
+  plot(monthly$month, monthly$n, type = 'l', col = '#2b8cbe', lwd = 2, xlab = 'Month', ylab = 'Count', main = 'Monthly incidents (time series)')
+} else {
+  plot.new(); text(0.5,0.5,'No monthly data')
+}
+```
+
